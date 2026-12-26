@@ -6,16 +6,26 @@ struct NativeCanvas: NSViewRepresentable {
     let workspace: Workspace
     let appearance: MarkerAppearance
     let connections: ConnectionPresentation
-    func makeNSView(context: Context) -> PointerCanvas { PointerCanvas(workspace) }
-    func updateNSView(_ view: PointerCanvas, context: Context) { view.engine.workspace = workspace; view.engine.appearance = appearance; view.engine.connections = connections; view.engine.update(size: view.bounds.size); view.needsDisplay = true; view.setAccessibilityValue(workspace.markedBirds + (workspace.selectedLabel.map { ", Marker \($0) selected" } ?? "")) }
+    let visibility: Workspace.DotVisibility
+    let retainedEngine: CanvasEngine
+    func makeNSView(context: Context) -> PointerCanvas { PointerCanvas(workspace, engine: retainedEngine) }
+    func updateNSView(_ view: PointerCanvas, context: Context) {
+        view.engine.workspace = workspace
+        view.engine.appearance = appearance
+        view.engine.connections = connections
+        view.engine.update(size: view.bounds.size)
+        view.needsDisplay = true
+        view.setAccessibilityValue(workspace.markedBirds + (workspace.selectedLabel.map { ", Marker \($0) selected" } ?? ""))
+        view.setAccessibilityHelp(visibility == .hidden ? visibility.guidance : nil)
+    }
 }
 @MainActor final class PointerCanvas: NSView {
     let engine: CanvasEngine
     private var space = false
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
-    init(_ workspace: Workspace) {
-        engine = CanvasEngine(workspace); super.init(frame: .zero)
+    init(_ workspace: Workspace, engine: CanvasEngine) {
+        self.engine = engine; super.init(frame: .zero)
         engine.invalidate = { [weak self] in self?.needsDisplay = true }
         setAccessibilityElement(true); setAccessibilityRole(.image); setAccessibilityLabel("Photo counting canvas")
     }

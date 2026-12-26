@@ -130,7 +130,8 @@ public enum ImageService {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hash = SHA256(), total: UInt64 = 0
-        while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty {
+        while let data = try handle.read(upToCount: Int(min(1024 * 1024, maxSourceBytes - total + 1))), !data.isEmpty {
+            try Task.checkCancellation()
             total += UInt64(data.count)
             guard total <= maxSourceBytes else { throw ImageServiceError.resources("The original file must be 256 MB or smaller.") }
             hash.update(data: data)

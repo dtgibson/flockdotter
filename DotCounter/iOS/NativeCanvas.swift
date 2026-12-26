@@ -6,10 +6,20 @@ struct NativeCanvas: UIViewRepresentable {
     let workspace: Workspace
     let appearance: MarkerAppearance
     let connections: ConnectionPresentation
+    let visibility: Workspace.DotVisibility
     var retainedEngine: CanvasEngine? = nil
     var workingInsets: EdgeInsets = .init()
     func makeUIView(context: Context) -> TouchCanvas { TouchCanvas(workspace, engine: retainedEngine) }
-    func updateUIView(_ view: TouchCanvas, context: Context) { view.workingInsets = UIEdgeInsets(top: workingInsets.top, left: workingInsets.leading, bottom: workingInsets.bottom, right: workingInsets.trailing); view.engine.workspace = workspace; view.engine.appearance = appearance; view.engine.connections = connections; view.updateViewport(); view.setNeedsDisplay(); view.accessibilityValue = workspace.markedBirds + (workspace.selectedLabel.map { ", Marker \($0) selected" } ?? "") }
+    func updateUIView(_ view: TouchCanvas, context: Context) {
+        view.workingInsets = UIEdgeInsets(top: workingInsets.top, left: workingInsets.leading,
+                                         bottom: workingInsets.bottom, right: workingInsets.trailing)
+        view.engine.workspace = workspace
+        view.engine.appearance = appearance
+        view.engine.connections = connections
+        view.updateViewport()
+        view.setNeedsDisplay()
+        view.updateAccessibility(visibility: visibility)
+    }
 }
 @MainActor final class TouchCanvas: UIView, UIGestureRecognizerDelegate {
     let engine: CanvasEngine
@@ -24,8 +34,30 @@ struct NativeCanvas: UIViewRepresentable {
         isMultipleTouchEnabled = true; isOpaque = true; contentMode = .redraw
         engine.invalidate = { [weak self] in self?.setNeedsDisplay() }
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinch(_:))); pinch.cancelsTouchesInView = true; addGestureRecognizer(pinch)
-        isAccessibilityElement = true; accessibilityLabel = "Photo counting canvas"; accessibilityHint = "Tap each item in Count mode. Drag to pan. Pinch to zoom."
-        accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Remove selected marker", actionHandler: { [weak self] _ in self?.engine.workspace.remove(); return true }), UIAccessibilityCustomAction(name: "Deselect marker", actionHandler: { [weak self] _ in self?.engine.workspace.deselect(); return true })]
+        isAccessibilityElement = true; accessibilityLabel = "Photo counting canvas"
+        updateAccessibility(visibility: workspace.dotVisibility)
+    }
+    func updateAccessibility(visibility: Workspace.DotVisibility) {
+        let workspace = engine.workspace
+        accessibilityValue = workspace.markedBirds + (workspace.selectedLabel.map { ", Marker \($0) selected" } ?? "")
+        if visibility == .hidden {
+            accessibilityHint = "Drag to pan. Pinch to zoom. " + visibility.guidance
+            accessibilityCustomActions = []
+        } else {
+            accessibilityHint = "Tap each item in Count mode. Drag to pan. Pinch to zoom."
+            accessibilityCustomActions = [
+                UIAccessibilityCustomAction(name: "Remove selected marker") { [weak self] _ in
+                    guard let workspace = self?.engine.workspace, workspace.canEditCount, workspace.mode == .edit, workspace.selectedID != nil else { return false }
+                    workspace.remove()
+                    return true
+                },
+                UIAccessibilityCustomAction(name: "Deselect marker") { [weak self] _ in
+                    guard let workspace = self?.engine.workspace, workspace.canEditCount, workspace.selectedID != nil else { return false }
+                    workspace.deselect()
+                    return true
+                }
+            ]
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func layoutSubviews() { super.layoutSubviews(); updateViewport() }

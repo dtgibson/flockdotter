@@ -156,22 +156,44 @@ import DotCounterCore
         XCTAssertEqual(host.view.bounds.width, 320, accuracy: 1)
         let picker = try XCTUnwrap(descendants(host.view, of: ModeSegmentedControl.self).first)
         let canvas = try XCTUnwrap(descendants(host.view, of: TouchCanvas.self).first)
-        let scrolls = descendants(host.view, of: UIScrollView.self)
-        XCTAssertEqual(scrolls.count, 2)
+        // A constrained workspace uses a single bounded scroll host.
+        // Assert actual target containment and input routing after scrolling.
+        let scrolls = descendants(host.view, of: UIScrollView.self).filter { !$0.isHidden && $0.alpha > 0 }
+        XCTAssertEqual(scrolls.count, 1)
+        let scroll = try XCTUnwrap(scrolls.first)
+        let clip = scroll.convert(scroll.bounds, to: host.view).intersection(host.view.bounds)
+        XCTAssertGreaterThanOrEqual(clip.width, 44)
+        XCTAssertGreaterThanOrEqual(clip.height, 44)
         XCTAssertGreaterThanOrEqual(canvas.bounds.height, 100)
-        for scroll in scrolls {
-            let frame = scroll.convert(scroll.bounds, to: host.view)
-            let canvasFrame = canvas.convert(canvas.bounds, to: host.view)
-            XCTAssertLessThanOrEqual(frame.intersection(canvasFrame).height, 1)
-            XCTAssertLessThanOrEqual(frame.maxX, host.view.bounds.maxX + 1)
-            XCTAssertGreaterThanOrEqual(frame.minX, -1)
+        XCTAssertGreaterThanOrEqual(picker.bounds.height, 44)
+        XCTAssertGreaterThanOrEqual(picker.bounds.width, 88)
+        func reveal(_ target: UIView) async throws -> CGRect {
+            if target.isDescendant(of: scroll) {
+                scroll.scrollRectToVisible(target.convert(target.bounds, to: scroll), animated: false)
+                try await settle()
+            }
+            let frame = target.convert(target.bounds, to: host.view)
+            let visible = target.isDescendant(of: scroll) ? clip : host.view.bounds
+            XCTAssertTrue(visible.insetBy(dx: -1, dy: -1).contains(frame), "Target \(frame) inside \(visible)")
+            return frame
         }
-        let top = try XCTUnwrap(scrolls.min(by: { $0.frame.minY < $1.frame.minY }))
-        top.scrollRectToVisible(picker.convert(picker.bounds, to: top), animated: false)
-        try await settle()
-        XCTAssertTrue(top.bounds.intersects(picker.convert(picker.bounds, to: top)), "Mode is reachable by scrolling its controls, without scrolling the canvas")
+        let pickerFrame = try await reveal(picker)
+        XCTAssertTrue(picker.isEnabled)
+        XCTAssertEqual(picker.selectedSegmentIndex, 1)
+        for x in [pickerFrame.midX - pickerFrame.width / 4, pickerFrame.midX + pickerFrame.width / 4] {
+            let hit = try XCTUnwrap(host.view.hitTest(CGPoint(x: x, y: pickerFrame.midY), with: nil))
+            XCTAssertTrue(hit === picker || hit.isDescendant(of: picker), "Each mode receives its own touches")
+        }
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
         let attachment = XCTAttachment(image: image); attachment.name = "320x568 AX5 selected edit layout"; attachment.lifetime = .keepAlways; add(attachment)
+        let canvasFrame = try await reveal(canvas)
+        let clear = canvas.convert(canvas.engine.viewport.workingRect, to: host.view)
+        let point = CGPoint(x: clear.midX, y: clear.midY)
+        XCTAssertTrue(canvasFrame.contains(point))
+        XCTAssertFalse(picker.convert(picker.bounds, to: host.view).intersects(clear))
+        XCTAssertTrue(host.view.hitTest(point, with: nil) === canvas, "Scrolled controls cannot intercept the photo")
+        XCTAssertEqual(workspace.total, 1)
+        XCTAssertEqual(workspace.selectedLabel, 1)
         await workspace.flush()
     }
     func testNativeTotalFontUpdatesAndDisplaysGroupedValue() async throws {
@@ -392,6 +414,17 @@ import DotCounterCore
         XCTAssertEqual(workspace.document, current); XCTAssertEqual(workspace.snapshot?.workspaceID, id)
         XCTAssertEqual(try Data(contentsOf: source), try Data(contentsOf: XCTUnwrap(workspace.candidate).sourceURL))
         XCTAssertTrue(FileManager.default.fileExists(atPath: invalid.path))
+        // A legacy-looking filename conveys no ownership of this copy.
+        let foreignDirectory = root.appendingPathComponent("DotCounter-Candidates")
+        try FileManager.default.createDirectory(at: foreignDirectory, withIntermediateDirectories: false)
+        let foreign = foreignDirectory.appendingPathComponent(UUID().uuidString + ".blob")
+        let bytes = try Data(contentsOf: source)
+        try bytes.write(to: foreign)
+        let candidate = try XCTUnwrap(workspace.candidate)
+        workspace.pending = (ImageCandidate(sourceURL: foreign, identity: candidate.identity, preview: candidate.preview), current)
+        workspace.cancelReplacement()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(try Data(contentsOf: foreign), bytes)
         await workspace.flush()
     }
     func testOversizedJSONPreservesInstalledCountAndRecoveryBytes() async throws {

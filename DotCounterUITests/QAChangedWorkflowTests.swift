@@ -37,6 +37,33 @@ import XCTest
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: save)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed)
     }
+    func testFailedPNGPreviewRetriesAfterReturningFromEditableCount() {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchEnvironment["DOTCOUNTER_QA_SESSION"] = UUID().uuidString
+        app.launchEnvironment["DOTCOUNTER_QA_FIXTURE"] = "1"
+        app.launchEnvironment["DOTCOUNTER_QA_PNG"] = "fail-first-preview"
+        app.launch()
+        let export = app.buttons["Export"].firstMatch
+        XCTAssertTrue(export.waitForExistence(timeout: 30))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: export)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed)
+        export.tap()
+        let retry = app.buttons["Retry PNG Preview"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["Save PNG…"].isEnabled)
+        tap("Editable Count")
+        XCTAssertTrue(app.buttons["Save JSON…"].isEnabled)
+        XCTAssertTrue(app.staticTexts["This copy keeps any location information stored in the photo."].exists)
+        XCTAssertFalse(retry.exists)
+        tap("Annotated Image")
+        tap("Retry PNG Preview")
+        readyPNG()
+        XCTAssertFalse(retry.exists)
+        XCTAssertTrue(app.images["Actual generated PNG preview"].exists)
+        tap("Done")
+        XCTAssertTrue(export.waitForExistence(timeout: 10))
+    }
     func testOpenMenuPresentsPhotosFromEmptyAndLoadedWorkspace() {
         continueAfterFailure = false
         app = XCUIApplication()

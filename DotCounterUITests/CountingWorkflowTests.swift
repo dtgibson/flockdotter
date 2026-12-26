@@ -78,6 +78,73 @@ import XCTest
         waitForExpectations(timeout: 5)
     }
 
+    private func openDotOpacity() {
+        #if os(macOS)
+        activate(app.menuBarItems["View"])
+        let submenu = app.menuItems["Dot Opacity"]
+        XCTAssertTrue(submenu.waitForExistence(timeout: 5), app.debugDescription)
+        submenu.hover()
+        #else
+        activate(toolbarAction("Dot Opacity"))
+        #endif
+    }
+
+    #if os(iOS)
+    func testHiddenDisablesBothModeSegmentsAndFullRestoresThem() {
+        launchFreshWorkspace()
+        pressPoint(0.5, 0.5)
+        expectTotal(1)
+        let count = control("Count"), edit = control("Edit")
+        activate(edit)
+        XCTAssertTrue(edit.isSelected)
+        openDotOpacity()
+        activate(control("Hidden"))
+        XCTAssertFalse(count.isEnabled)
+        XCTAssertFalse(edit.isEnabled)
+        XCTAssertTrue(edit.isSelected)
+        captureWorkspaceHelp("Edit retained with both modes disabled")
+        pressPoint(0.35, 0.5)
+        expectTotal(1)
+        openDotOpacity()
+        activate(control("Full"))
+        XCTAssertTrue(count.isEnabled)
+        XCTAssertTrue(edit.isEnabled)
+        XCTAssertTrue(edit.isSelected)
+        activate(count)
+        XCTAssertTrue(count.isSelected)
+        expectTotal(1)
+    }
+    #endif
+
+    func testTemporaryDotVisibility() {
+        launchFreshWorkspace()
+        pressPoint(0.5, 0.5)
+        expectTotal(1)
+        XCTAssertFalse(control("Full").exists)
+        XCTAssertFalse(app.staticTexts["Dot visibility"].exists)
+        #if os(iOS)
+        XCTAssertFalse(app.scrollViews["workspaceSupplementaryControls"].exists)
+        #endif
+        captureWorkspaceHelp("Marked photo with the opacity menu closed")
+
+        openDotOpacity()
+        XCTAssertTrue(control("Full").waitForExistence(timeout: 5))
+        XCTAssertTrue(control("Faded (40%)").exists)
+        captureWorkspaceHelp("Dot Opacity menu choices")
+        activate(control("Hidden"))
+        pressPoint(0.35, 0.5)
+        expectTotal(1)
+
+        openDotOpacity()
+        activate(control("Faded (40%)"))
+        pressPoint(0.35, 0.5)
+        expectTotal(2)
+        openDotOpacity()
+        activate(control("Full"))
+        activate(toolbarAction("Undo"))
+        expectTotal(1)
+    }
+
     func testCountingEditingNavigationAndRecovery() throws {
         launchFreshWorkspace()
         // Deliberately insert right, left, center so a horizontal renumber changes order.

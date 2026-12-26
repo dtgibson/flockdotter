@@ -7,7 +7,7 @@ These notes map the source implementation to the bundled `DotCounter/Resources/P
 | UserDefaults — `CA92.1` | Read and write the app’s own appearance and connection preferences in `Workspace`, `MarkerAppearance` and `ConnectionPresentation`. No cross-app identifier or tracking use. |
 | File timestamp — `C617.1` | `TransientDirectory` uses `fstat` on app-owned transient reader files to validate regular-file identity, byte size and leases. No timestamp is sent off-device. |
 | File timestamp — `3B52.1` | The import/export workflow obtains filesystem metadata for files/directories selected through the system document picker. Access stays within the selected document/workspace workflow. |
-| System boot time — `35F9.1` | Canvas drawing uses a short monotonic dispatch deadline to check for cancellation while waiting for surface preparation. Debug-only measurements time native rendering. |
+| System boot time — `35F9.1` | The app measures short delays before showing progress during renumbering and canvas drawing. Debug-only measurements time native rendering. |
 
 The manifest declares an empty collected-data-types array, no tracking and no tracking domains. Source inspection found no app network client, analytics or advertising integration. Explicit Help links open GitHub in the browser; that external service’s terms and privacy policy apply. System file providers may perform their own network operations when selecting or saving a document. Local unified logs and DEBUG-only measurement hooks do not represent developer-side analytics collection.
 

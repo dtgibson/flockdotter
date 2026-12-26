@@ -93,6 +93,14 @@ struct WorkspaceView: View {
         .sheet(isPresented: $markerAppearance) { MarkerAppearanceView(workspace: workspace) }
         .sheet(isPresented: $help) { WorkspaceHelp { help = false } }
     }
+    @ViewBuilder private var drawingStatus: some View {
+        if canvasEngine.status.visible && !workspace.busy && !workspace.clearing && workspace.dotVisibility != .hidden {
+            ProgressView("Drawing markers…")
+                .padding(12).background(Design.surface, in: RoundedRectangle(cornerRadius: 16))
+                .allowsHitTesting(false)
+        }
+    }
+
     @ViewBuilder private var workspaceSurface: some View {
         #if os(iOS)
         NavigationStack {
@@ -106,7 +114,7 @@ struct WorkspaceView: View {
                     if let controls = regions.controls {
                         VStack(alignment: .leading, spacing: 12) {
                             countModeAnchor(width: controls.width - 24)
-                            supplementaryControls
+                            if hasSupplement { supplementaryControls }
                             Spacer(minLength: 0)
                         }.padding(12)
                             .frame(width: controls.width, height: controls.height, alignment: .topLeading)
@@ -134,9 +142,12 @@ struct WorkspaceView: View {
         }
         return WorkspaceRegions(bounds: bounds, divisions: [], occlusions: [])
     }
+    private var hasSupplement: Bool {
+        workspace.renumberProgress || workspace.renumberFailure || workspace.selectedLabel != nil || workspace.clearFailed || workspace.recoveryStale
+    }
+
     private func adaptiveCanvas(size: CGSize, folded: Bool) -> some View {
         let minimumCanvas: CGFloat = largeControls ? 110 : 160
-        let hasSupplement = workspace.renumberProgress || workspace.renumberFailure || workspace.selectedLabel != nil || workspace.clearFailed || workspace.recoveryStale
         let anchorWidth = max(0, size.width - 24)
         // Each float has 12pt safe-edge clearance and a 12pt gap to the
         // unobstructed canvas. Use this same budget for sizing and fallback.
@@ -158,20 +169,19 @@ struct WorkspaceView: View {
                             .background(GeometryReader { proxy in
                                 Color.clear.preference(key: AnchorHeightKey.self, value: proxy.size.height)
                             })
-                        NativeCanvas(workspace: workspace, appearance: workspace.appearance, connections: workspace.connections, retainedEngine: canvasEngine)
-                            .frame(height: minimumCanvas).accessibilityIdentifier("countingCanvas")
+                        NativeCanvas(workspace: workspace, appearance: workspace.appearance, connections: workspace.connections, visibility: workspace.dotVisibility, retainedEngine: canvasEngine)
+                            .frame(height: minimumCanvas).accessibilityIdentifier("countingCanvas").overlay { drawingStatus }
                         if workspace.candidate == nil { emptyState(compact: true) }
                         if hasSupplement { supplementaryContents }
                     }.padding(.vertical, 12)
                 }.accessibilityIdentifier("workspaceContents").clipped()
             } else {
             ZStack(alignment: .topLeading) {
-            NativeCanvas(workspace: workspace, appearance: workspace.appearance, connections: workspace.connections, retainedEngine: canvasEngine,
+            NativeCanvas(workspace: workspace, appearance: workspace.appearance, connections: workspace.connections, visibility: workspace.dotVisibility, retainedEngine: canvasEngine,
                          workingInsets: folded ? .init() : EdgeInsets(top: topClearance, leading: 12,
-                              bottom: min(supplementHeight, budget) + bottomClearance, trailing: 12))
-                .accessibilityIdentifier("countingCanvas")
-                .accessibilityAction(named: Text("Remove selected marker")) { nativeAction("Remove") { workspace.remove() } }
-                .accessibilityAction(named: Text("Deselect marker")) { workspace.deselect() }
+                              bottom: (hasSupplement ? min(supplementHeight, budget) : 0) + bottomClearance, trailing: 12))
+                .accessibilityIdentifier("countingCanvas").overlay { drawingStatus }
+
             if workspace.candidate == nil {
                 ScrollView {
                     emptyState(compact: size.height < anchorHeight + 340)
@@ -206,7 +216,10 @@ struct WorkspaceView: View {
             .onChange(of: hasSupplement) { _, value in if !value { supplementHeight = 0 } }
     }
     private func countModeAnchor(width: CGFloat) -> some View {
-        InstrumentGlassContainer {
+        // The tall, stacked noun reaches the lower corners at AX sizes.
+        // Keep its backing opaque without taking more space from the photo.
+        let totalShape = largeControls ? AnyShape(RoundedRectangle(cornerRadius: 20)) : AnyShape(Capsule())
+        return InstrumentGlassContainer {
             WorkspaceAnchorLayout(availableWidth: width) {
                 Group {
                     if largeControls {
@@ -221,8 +234,8 @@ struct WorkspaceView: View {
                         }
                     }
                 }.padding(.horizontal, 14).padding(.vertical, 6)
-                    .background(Design.surface, in: Capsule())
-                    .overlay(Capsule().stroke(Design.line, lineWidth: 1))
+                    .background(Design.surface, in: totalShape)
+                    .overlay(totalShape.stroke(Design.line, lineWidth: 1))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(workspace.markedBirds)
                     .accessibilityValue(workspace.candidate?.identity.originalFilename ?? "One photo. One count.")
@@ -302,11 +315,11 @@ struct WorkspaceView: View {
     }
     private var undoButton: some View {
         Button { nativeAction("Undo") { workspace.undo() } } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
-            .keyboardShortcut("z", modifiers: .command).disabled(!workspace.history.canUndo || navigationDisabled)
+            .keyboardShortcut("z", modifiers: .command).disabled(!workspace.history.canUndo || !workspace.canEditCount)
     }
     private var redoButton: some View {
         Button { nativeAction("Redo") { workspace.redo() } } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
-            .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!workspace.history.canRedo || navigationDisabled)
+            .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!workspace.history.canRedo || !workspace.canEditCount)
     }
     private var zoomOutButton: some View {
         Button { workspace.zoomCommand -= 1 } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
@@ -321,6 +334,7 @@ struct WorkspaceView: View {
             .keyboardShortcut("0", modifiers: .command).disabled(navigationDisabled)
     }
     @ViewBuilder private var secondaryActions: some View {
+        DotOpacityMenu(workspace: workspace)
         connectionsToggle
         Button { markerAppearance = true } label: {
             Label("Marker appearance · \(workspace.appearance.style.name) · \(workspace.appearance.color.name)", systemImage: "circle.inset.filled")
@@ -371,9 +385,13 @@ struct WorkspaceView: View {
                     }.padding(12).foregroundStyle(Design.warning).background(Design.warningSurface)
                 }
                 ZStack {
-                    NativeCanvas(workspace: workspace, appearance: workspace.appearance, connections: workspace.connections).accessibilityIdentifier("countingCanvas")
-                        .accessibilityAction(named: Text("Remove selected marker")) { nativeAction("Remove") { workspace.remove() } }
-                        .accessibilityAction(named: Text("Deselect marker")) { workspace.deselect() }
+                    NativeCanvas(workspace: workspace, appearance: workspace.appearance, connections: workspace.connections, visibility: workspace.dotVisibility, retainedEngine: canvasEngine).accessibilityIdentifier("countingCanvas").overlay { drawingStatus }
+                        .accessibilityActions {
+                            if workspace.canEditCount {
+                                Button("Remove selected marker") { nativeAction("Remove") { workspace.remove() } }
+                                Button("Deselect marker") { workspace.deselect() }
+                            }
+                        }
                     if workspace.candidate == nil {
                         // Keep the empty message's intrinsic text height out of the
                         // canvas proposal. At large text sizes it scrolls inside the
@@ -432,8 +450,11 @@ struct WorkspaceView: View {
         }
     }
     private var selectionInstruction: some View {
-        Text(workspace.mode == .edit ? "Drag to reposition" : "Already counted · Switch to Edit to move")
-            .font(Design.font(12)).foregroundStyle(Design.secondary)
+        let instruction = workspace.mode == .edit ? "Drag to reposition" : "Already counted · Switch to Edit to move"
+        return ZStack(alignment: .leading) {
+            Text(instruction).hidden()
+            Text(workspace.dotVisibility == .hidden ? "Dots hidden" : instruction)
+        }.font(Design.font(12)).foregroundStyle(Design.secondary)
     }
     private func expandedSelection(label: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -452,7 +473,7 @@ struct WorkspaceView: View {
         Spacer(minLength: 0)
         Button { workspace.deselect() } label: { Image(systemName: "xmark") }
             .accessibilityLabel("Deselect marker").frame(minWidth: 44, minHeight: 44)
-        }.disabled(workspace.clearing)
+        }.disabled(!workspace.canEditCount)
     }
     private func nativeAction(_ name: String, _ perform: () -> Void) {
         #if DEBUG
@@ -530,14 +551,15 @@ struct WorkspaceView: View {
     private var modePicker: some View {
         #if os(iOS)
         NativeModePicker(workspace: workspace).fixedSize().accessibilityLabel("Count or Edit mode")
+            .disabled(!workspace.canEditCount)
         #else
         NativeModePicker(workspace: workspace).frame(width: 176, height: 44).accessibilityLabel("Count or Edit mode")
         #endif
     }
     private var historyButtons: some View {
         HStack(spacing: 4) {
-            Button { nativeAction("Undo") { workspace.undo() } } label: { Image(systemName: "arrow.uturn.backward") }.accessibilityLabel("Undo").keyboardShortcut("z", modifiers: .command).disabled(!workspace.history.canUndo).frame(minWidth: 44, minHeight: 44)
-            Button { nativeAction("Redo") { workspace.redo() } } label: { Image(systemName: "arrow.uturn.forward") }.accessibilityLabel("Redo").keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!workspace.history.canRedo).frame(minWidth: 44, minHeight: 44)
+            Button { nativeAction("Undo") { workspace.undo() } } label: { Image(systemName: "arrow.uturn.backward") }.accessibilityLabel("Undo").keyboardShortcut("z", modifiers: .command).disabled(!workspace.history.canUndo || !workspace.canEditCount).frame(minWidth: 44, minHeight: 44)
+            Button { nativeAction("Redo") { workspace.redo() } } label: { Image(systemName: "arrow.uturn.forward") }.accessibilityLabel("Redo").keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!workspace.history.canRedo || !workspace.canEditCount).frame(minWidth: 44, minHeight: 44)
         }
     }
     private var sortMenu: some View {
@@ -582,9 +604,9 @@ struct WorkspaceView: View {
                 }
             }.padding(.vertical, 8)
             #if os(macOS)
-            Text(workspace.mode == .count ? "Click to count · Drag to pan · Pinch to zoom" : "Drag a marker to move · Space-drag to pan").font(Design.font(11)).foregroundStyle(Design.secondary)
+            Text(workspace.dotVisibility == .hidden ? "Drag to pan · Pinch to zoom" : workspace.mode == .count ? "Click to count · Drag to pan · Pinch to zoom" : "Drag a marker to move · Space-drag to pan").font(Design.font(11)).foregroundStyle(Design.secondary)
             #else
-            Text(workspace.mode == .count ? "Tap to count · Drag to pan · Pinch to zoom" : "Drag a marker to move · Pinch to zoom").font(Design.font(11)).foregroundStyle(Design.secondary)
+            Text(workspace.dotVisibility == .hidden ? "Drag to pan · Pinch to zoom" : workspace.mode == .count ? "Tap to count · Drag to pan · Pinch to zoom" : "Drag a marker to move · Pinch to zoom").font(Design.font(11)).foregroundStyle(Design.secondary)
             #endif
             Text(workspace.clearing ? "Clearing workspace…" : workspace.recoveryStale ? "Recovery needs attention" : workspace.recoveryMessage.isEmpty ? "JPEG, PNG or HEIC · One photo at a time" : workspace.recoveryMessage).font(Design.font(11)).foregroundStyle(Design.secondary).padding(.bottom, 8).accessibilityAddTraits(.updatesFrequently)
         }.padding(.horizontal, 16).background(Design.surface)
@@ -695,6 +717,12 @@ struct WorkspaceView: View {
 }
 
 struct WorkspaceHelp: View {
+    #if os(macOS)
+    private let dotOpacityMenuLocation = "View menu"
+    #else
+    private let dotOpacityMenuLocation = "toolbar’s More menu"
+    #endif
+
     let done: () -> Void
     var body: some View {
         NavigationStack {
@@ -708,8 +736,8 @@ struct WorkspaceHelp: View {
                     }
                     section("Edit and renumber", ["In Edit, select a marker, then drag it to move or choose Remove. Releasing outside the image cancels a move. On Mac, Delete removes the selection and Escape cancels a move.", "Renumber changes labels only. New markers append to the count. Undo and Redo restore edits."])
                     section("Trace your count", ["Nearest Neighbor starts at the topmost dot, then visits the nearest unvisited dot until every committed dot is numbered. It keeps the total and dot positions. One Undo restores the previous order.", "Connections follow the current labels. Adding, removing or moving a dot updates the lines without running Nearest Neighbor again. Run it again whenever you want a new nearby-dot sequence. Long jumps and crossings can occur.", "Show connections is remembered on this installation. Undo changes the order without hiding connections. With Plain dots, select a dot to read its full number below the photo.", "Annotated PNG captures connections as shown or hidden when Export opens. Numbered dots can clip at photo edges. Use Numbered pins for complete edge labels."])
-                    section("Make your marks easier to see", ["Open Marker appearance beside Help. Choose Numbered pins, Plain dots or Numbered dots, then choose a named color. Try a different color when marks blend into the photo.", "Plain dots hide on-photo numbers. Select a dot to read its full number below the photo. Zoom in to separate overlapping marks. Numbered dots keep numbers inside centered circles; longer numbers need larger circles. Badges and numbers can clip at photo edges. Use Numbered pins for complete edge labels.", "Reset to defaults restores Numbered dots and Original. Choices stay on this app installation, including after you clear a workspace. JSON does not carry appearance.", "Annotated PNG records the appearance and count captured when you open Export. Plain dots omit on-photo sequence numbers."])
-                    section("Keep or clear a count", ["Recovery keeps one current photo and count on this device. Export JSON with the unchanged original photo to keep an editable count. Reopen Count pairs that JSON with its exact original. Export an annotated image to keep a visual record.", "Open → Clear workspace removes this photo, count and local recovery copy. It always asks first and can’t be undone. Originals and existing exports stay untouched. After clearing succeeds, the app stays empty when reopened until you open another photo or count."])
+                    section("Make your marks easier to see", ["Open Dot Opacity in the \(dotOpacityMenuLocation) to compare marks with the photo. Faded shows dots at 40% and keeps marking available. Hidden lets you pan and zoom. Choose Full to restore the usual marks. Annotated PNGs always show full-strength marks.", "Open Marker appearance beside Help. Choose Numbered pins, Plain dots or Numbered dots, then choose a named color. Try a different color when marks blend into the photo.", "Plain dots hide on-photo numbers. Select a dot to read its full number below the photo. Zoom in to separate overlapping marks. Numbered dots keep numbers inside centered circles; longer numbers need larger circles. Badges and numbers can clip at photo edges. Use Numbered pins for complete edge labels.", "Reset to defaults restores Numbered dots and Original. Choices stay on this app installation, including after you clear a workspace. JSON does not carry appearance.", "Annotated PNG records the appearance and count captured when you open Export. Plain dots omit on-photo sequence numbers."])
+                    section("Keep or clear a count", ["Recovery keeps one current photo and count on this device. Export JSON with the unchanged original photo to keep an editable count. A copy keeps any location information stored in the original. Reopen Count pairs that JSON with its exact original. Export an annotated image to keep a visual record.", "Open → Clear workspace removes this photo, count and local recovery copy. It always asks first and can’t be undone. Originals and existing exports stay untouched. After clearing succeeds, the app stays empty when reopened until you open another photo or count."])
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Privacy, source and licenses").font(Design.font(17, bold: true)).accessibilityAddTraits(.isHeader)
                         NavigationLink("Privacy policy") { BundledHelpDocument(title: "Privacy policy", resource: "privacy", extension: "md") }.frame(minHeight: 44)

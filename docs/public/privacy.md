@@ -1,12 +1,12 @@
 # Flock Dotter privacy policy
 
-Last updated: 24 November 2026.
+Last updated: 24 December 2026.
 
 Flock Dotter processes your selected photos and counts on your device. The app has no account, advertising, tracking, analytics service or developer-operated server. The app does not send photos, marker coordinates, or counts to the developer or a third party.
 
 ## Photos and files you choose
 
-Use the system Photos picker or Files picker to choose an image. Flock Dotter receives the selected item; it does not request access to your entire Photos library. A Files or Photos provider may download your selection from its own cloud service under that provider’s terms. Flock Dotter copies the selected image into its local workspace without changing the original bytes. Embedded image metadata can remain in that copy.
+Use the system Photos picker or Files picker to choose an image. Flock Dotter receives the selected item; it does not request access to your entire Photos library. A Files or Photos provider may download your selection from its own cloud service under that provider’s terms. Flock Dotter copies the selected image into its local workspace without changing the original bytes. This copy keeps any embedded metadata, including location information. Flock Dotter does not request your device’s location.
 
 ## Local storage
 
@@ -14,7 +14,7 @@ The app retains one active photo and its committed markers in app-local recovery
 
 ## Exports and clearing
 
-You choose whether and where to save editable count JSON, an unchanged original-photo copy, or an annotated PNG. JSON contains image dimensions, a hash identifying the original image and marker identifiers/coordinates. An original-photo export retains the original file, including any embedded metadata. Your chosen destination or file provider may sync or share exported files according to its settings.
+You choose whether and where to save editable count JSON, an unchanged original-photo copy, or an annotated PNG. JSON contains the original filename, image dimensions, a hash identifying the image, and marker identifiers and positions within the photo. An original-photo copy retains any embedded metadata, including location information. Annotated PNGs do not copy camera GPS tags. Check filenames and visible details before sharing. They can still reveal a location. Your chosen destination or file provider may sync or share exported files according to its settings.
 
 **Clear workspace** requires confirmation and removes the active workspace and its local recovery. It does not delete the original in Photos/Files, any exported files, or copies held by another provider. Export anything you want to keep before clearing, replacing the workspace or removing the app. The app has no remote copy from which the developer can restore your work.
 

@@ -12,7 +12,7 @@ struct NativeModePicker: NSViewRepresentable {
         view.setAccessibilityLabel("Count or Edit mode")
         return view
     }
-    func updateNSView(_ view: NSSegmentedControl, context: Context) { view.selectedSegment = workspace.mode == .count ? 0 : 1; view.isEnabled = workspace.candidate != nil && !workspace.busy && !workspace.clearing && !workspace.exportShown }
+    func updateNSView(_ view: NSSegmentedControl, context: Context) { view.selectedSegment = workspace.mode == .count ? 0 : 1; view.isEnabled = workspace.canEditCount }
     @MainActor final class Coordinator: NSObject {
         let workspace: Workspace
         init(_ workspace: Workspace) { self.workspace = workspace }

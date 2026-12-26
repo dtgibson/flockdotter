@@ -5,6 +5,7 @@ import Foundation
 /// Draws in a top-left, downward-positive coordinate system. Label sizes are
 /// screen points on the canvas and source pixels in an annotated export.
 public enum MarkerRenderer {
+    public static let layoutCapacity = 4_096
     private static let layouts = MarkerLayoutCache()
 
     public static func minimumBoundsForLabel(maximum: Int, fontSize: CGFloat) -> CGSize {
@@ -31,6 +32,79 @@ public enum MarkerRenderer {
         context.setLineDash(phase: 0, lengths: [])
     }
 
+    private static func drawBadge(_ context: CGContext, center: CGPoint, diameter: CGFloat, fontSize: CGFloat,
+                                  selected: Bool, fill: CGColor, ink: CGColor) {
+        let circle = CGRect(x: center.x-diameter/2, y: center.y-diameter/2, width: diameter, height: diameter)
+        context.setFillColor(fill)
+        context.setStrokeColor(ink)
+        context.setLineWidth(max(1, fontSize/12))
+        context.addEllipse(in: circle); context.drawPath(using: .fillStroke)
+        if selected { drawCenteredSelection(context, center: center, side: diameter+8) }
+    }
+
+    /// The canvas always uses 12 pt monospaced decimal labels. One worker
+    /// keeps six immutable Core Text runs instead of building a line for
+    /// every integer. Unsupported fonts keep the general layout path.
+    public struct NumberedDotBatch {
+        private struct Row {
+            let positions: [CGPoint]
+            let offset: CGPoint
+            let diameter: CGFloat
+        }
+        private let font: CTFont
+        private let digits: [CGGlyph]
+        private let rows: [Row]
+        private let fill: CGColor
+        private let ink: CGColor
+
+        public init?(color: MarkerAppearance.Color) {
+            let font = CTFontCreateWithName("IBMPlexMono-SemiBold" as CFString, 12, nil)
+            guard CTFontCopyPostScriptName(font) as String == "IBMPlexMono-SemiBold" else { return nil }
+            let characters = Array("0123456789".utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: 10)
+            guard CTFontGetGlyphsForCharacters(font, characters, &glyphs, 10) else { return nil }
+            var advances = [CGSize](repeating: .zero, count: 10)
+            CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advances, 10)
+            guard advances.allSatisfy({ $0 == advances[0] }) else { return nil }
+            var rows = [Row]()
+            for length in 1...6 {
+                let layout = MarkerTextLayout(text: String(repeating: "8", count: length), font: font, whiteText: color == .legacy)
+                guard let runs = CTLineGetGlyphRuns(layout.line) as? [CTRun], runs.count == 1,
+                      CTRunGetGlyphCount(runs[0]) == length else { return nil }
+                var positions = [CGPoint](repeating: .zero, count: length)
+                CTRunGetPositions(runs[0], CFRange(location: 0, length: length), &positions)
+                rows.append(Row(positions: positions, offset: CGPoint(x: -layout.width/2, y: (layout.ascent-layout.descent)/2),
+                                diameter: MarkerRenderer.diameter(layout: layout, fontSize: 12)))
+            }
+            self.font = font; self.digits = glyphs; self.rows = rows
+            fill = color.fill
+            ink = color == .legacy ? MarkerLayoutCache.white : MarkerLayoutCache.navy
+        }
+
+        /// The caller clips the whole batch to the photo once.
+        public func draw(_ context: CGContext, label: Int, center: CGPoint, selected: Bool) {
+            precondition((1...100_000).contains(label))
+            withUnsafeTemporaryAllocation(of: CGGlyph.self, capacity: 6) { buffer in
+                var n = label, index = 6
+                repeat {
+                    index -= 1
+                    buffer[index] = digits[n % 10]
+                    n /= 10
+                } while n > 0
+                let row = rows[5 - index]
+                context.saveGState()
+                defer { context.restoreGState() }
+                MarkerRenderer.drawBadge(context, center: center, diameter: row.diameter, fontSize: 12,
+                                         selected: selected, fill: fill, ink: ink)
+                context.translateBy(x: center.x + row.offset.x, y: center.y + row.offset.y)
+                context.scaleBy(x: 1, y: -1)
+                context.textPosition = .zero
+                context.setFillColor(ink)
+                CTFontDrawGlyphs(font, buffer.baseAddress! + index, row.positions, 6 - index, context)
+            }
+        }
+    }
+
     public static func draw(context: CGContext, label: Int, center: CGPoint,
                             bounds: CGRect, fontSize: CGFloat = 12, selected: Bool = false,
                             appearance: MarkerAppearance = .defaultAppearance) {
@@ -48,12 +122,8 @@ public enum MarkerRenderer {
             let whiteText = appearance.color == .legacy
             let layout = layouts.layout(text: String(label), fontSize: fontSize, whiteText: whiteText)
             let diameter = diameter(layout: layout, fontSize: fontSize)
-            let circle = CGRect(x: center.x-diameter/2, y: center.y-diameter/2, width: diameter, height: diameter)
-            context.setFillColor(appearance.color.fill)
-            context.setStrokeColor(whiteText ? MarkerLayoutCache.white : MarkerLayoutCache.navy)
-            context.setLineWidth(max(1, fontSize/12))
-            context.addEllipse(in: circle); context.drawPath(using: .fillStroke)
-            if selected { drawCenteredSelection(context, center: center, side: diameter+8) }
+            drawBadge(context, center: center, diameter: diameter, fontSize: fontSize, selected: selected,
+                      fill: appearance.color.fill, ink: whiteText ? MarkerLayoutCache.white : MarkerLayoutCache.navy)
             context.translateBy(x: center.x-layout.width/2, y: center.y+(layout.ascent-layout.descent)/2)
             context.scaleBy(x: 1, y: -1); context.textPosition = .zero
             CTLineDraw(layout.line, context)
@@ -124,17 +194,16 @@ private final class MarkerFont: NSObject {
     init(size: CGFloat) { font = CTFontCreateWithName("IBMPlexMono-SemiBold" as CFString, size, nil) }
 }
 
-/// NSCache may evict under memory pressure. The lock protects the complete
-/// lookup/create/store operation, including the separate bounded font cache.
+/// NSCache synchronizes individual accesses. Concurrent misses may construct
+/// equivalent immutable layouts, so one strip never blocks another on Core Text.
 private final class MarkerLayoutCache: @unchecked Sendable {
     static let navy = CGColor(red: 25/255, green: 58/255, blue: 74/255, alpha: 1)
     static let white = CGColor(gray: 1, alpha: 1)
-    private let lock = NSLock()
     private let labels = NSCache<NSString, MarkerTextLayout>()
     private let fonts = NSCache<NSString, MarkerFont>()
 
     init() {
-        labels.countLimit = 4096
+        labels.countLimit = MarkerRenderer.layoutCapacity
         fonts.countLimit = 32
     }
 
@@ -142,7 +211,6 @@ private final class MarkerLayoutCache: @unchecked Sendable {
         let size = fontSize.isFinite && fontSize > 0 ? fontSize : 12
         let fontKey = String(Double(size).bitPattern) as NSString
         let labelKey = "\(fontKey):\(whiteText):\(text)" as NSString
-        lock.lock(); defer { lock.unlock() }
         if let cached = labels.object(forKey: labelKey) { return cached }
         let font: MarkerFont
         if let existing = fonts.object(forKey: fontKey) { font = existing }

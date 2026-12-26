@@ -75,11 +75,14 @@ enum StrictCountJSON {
         var position = 0
         enum Context {
             case root, image, markers, marker, unknown
+            private static let rootKeys: Set<String> = ["format", "version", "image", "markers", "recoveryFormat", "recoveryVersion", "workspaceID", "revision", "sourceToken", "baselineDigest", "savedAt"]
+            private static let imageKeys: Set<String> = ["sha256", "pixelWidth", "pixelHeight", "originalFilename"]
+            private static let markerKeys: Set<String> = ["id", "x", "y"]
             var requiredKeys: Set<String> {
                 switch self {
-                case .root: ["format", "version", "image", "markers", "recoveryFormat", "recoveryVersion", "workspaceID", "revision", "sourceToken", "baselineDigest", "savedAt"]
-                case .image: ["sha256", "pixelWidth", "pixelHeight", "originalFilename"]
-                case .marker: ["id", "x", "y"]
+                case .root: Self.rootKeys
+                case .image: Self.imageKeys
+                case .marker: Self.markerKeys
                 case .markers, .unknown: []
                 }
             }
@@ -119,18 +122,25 @@ enum StrictCountJSON {
                     let key = try text()
                     guard consume(58) else { throw bad() }
                     let item = try value(depth: depth + 1, context: context.child(for: key))
-                    if values[key] != nil && context.requiredKeys.contains(key) { throw bad("A required key occurs more than once.") }
-                    values[key] = item
+                    // Validate all input, but do not retain arbitrary extension
+                    // trees as dictionaries and arrays of boxed values.
+                    if context.requiredKeys.contains(key) {
+                        if values[key] != nil { throw bad("A required key occurs more than once.") }
+                        values[key] = item
+                    }
                     if consume(125) { return .object(values) }
                 } while consume(44)
                 throw bad()
             case 91:
                 position += 1
                 var values: [Value] = []
+                var count = 0
                 if consume(93) { return .array(values) }
                 repeat {
-                    guard values.count < ResourceLimits.maxMarkers + 1 else { throw CountError.resource("The JSON array is too large.") }
-                    values.append(try value(depth: depth + 1, context: context == .markers ? .marker : .unknown))
+                    guard count < ResourceLimits.maxMarkers + 1 else { throw CountError.resource("The JSON array is too large.") }
+                    count += 1
+                    let item = try value(depth: depth + 1, context: context == .markers ? .marker : .unknown)
+                    if context == .markers { values.append(item) }
                     if consume(93) { return .array(values) }
                 } while consume(44)
                 throw bad()

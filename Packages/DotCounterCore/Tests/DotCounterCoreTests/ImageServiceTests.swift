@@ -54,6 +54,40 @@ final class ImageServiceTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testLocationMetadataStaysWithExactOriginalAndRecoveryOnly() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("rookery.jpg")
+        try writeFixture(source, orientation: 6, geotag: true)
+        func metadata(_ url: URL) throws -> [CFString: Any] {
+            let item = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            return try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(item, 0, nil) as? [CFString: Any])
+        }
+        XCTAssertNotNil(try metadata(source)[kCGImagePropertyGPSDictionary])
+        let candidate = try await ImageService.prepare(url: source)
+        let document = CountDocument(image: candidate.identity, markers: [Marker(x: 0.1, y: 0.2)])
+        let store = RecoveryStore(directory: directory.appendingPathComponent("recovery"))
+        _ = try await store.replace(candidate: candidate, document: document, workspaceID: UUID(), baselineDigest: document.contentDigest)
+        let restored = try await store.load()
+        let retained = try XCTUnwrap(restored).candidate.sourceURL
+        let exported = directory.appendingPathComponent("copy.jpg")
+        try await ImageService.noClobberCopy(from: retained, to: exported)
+        let original = try Data(contentsOf: source)
+        for url in [candidate.sourceURL, retained, exported] { XCTAssertEqual(try Data(contentsOf: url), original) }
+        let json = try document.encoded()
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        XCTAssertEqual(Set(root.keys), ["format", "version", "image", "markers"])
+        XCTAssertEqual(Set(try XCTUnwrap(root["image"] as? [String: Any]).keys), ["pixelWidth", "pixelHeight", "sha256", "originalFilename"])
+        let marker = try XCTUnwrap((root["markers"] as? [[String: Any]])?.first)
+        XCTAssertEqual(Set(marker.keys), ["id", "x", "y"])
+        let decoded = try CountDocument.decode(json)
+        let paired = try await ImageService.prepare(url: exported)
+        XCTAssertTrue(paired.identity.matches(decoded.image))
+        XCTAssertEqual(restored?.snapshot.markers, decoded.markers)
+        let png = try await ImageService.renderPNG(sourceURL: retained, document: decoded, directory: directory)
+        XCTAssertNil(try metadata(png)[kCGImagePropertyGPSDictionary])
+    }
+
     func testFullSize24MPExportWith1000MarkersAndEdgeLabels() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -171,7 +205,7 @@ final class ImageServiceTests: XCTestCase, @unchecked Sendable {
         return result
     }
 
-    func writeFixture(_ url: URL, orientation: Int = 1, type: UTType = .jpeg, width: Int = 80, height: Int = 60) throws {
+    func writeFixture(_ url: URL, orientation: Int = 1, geotag: Bool = false, type: UTType = .jpeg, width: Int = 80, height: Int = 60) throws {
         let palette: [[UInt8]] = [[240,20,20,255], [20,220,20,255], [20,20,240,255], [240,220,20,255]]
         var data = Data(count: width*height*4)
         data.withUnsafeMutableBytes { raw in
@@ -187,7 +221,14 @@ final class ImageServiceTests: XCTestCase, @unchecked Sendable {
                                          space: CGColorSpace(name: CGColorSpace.sRGB)!,bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
                                          provider: provider,decode: nil,shouldInterpolate: false,intent: .defaultIntent))
         let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(destination,image,[kCGImagePropertyOrientation: orientation, kCGImageDestinationLossyCompressionQuality: 1] as CFDictionary)
+        var properties: [CFString: Any] = [kCGImagePropertyOrientation: orientation, kCGImageDestinationLossyCompressionQuality: 1]
+        if geotag {
+            properties[kCGImagePropertyGPSDictionary] = [
+                kCGImagePropertyGPSLatitude: 12.345, kCGImagePropertyGPSLatitudeRef: "N",
+                kCGImagePropertyGPSLongitude: 45.678, kCGImagePropertyGPSLongitudeRef: "W"
+            ] as [CFString: Any]
+        }
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
     }
 

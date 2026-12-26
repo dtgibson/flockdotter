@@ -66,6 +66,30 @@ import DotCounterCore
         let canvas = try XCTUnwrap(findCanvas(controller.view))
         canvas.engine.zoom(2, at: CGPoint(x: 150, y: 100))
         let scale = canvas.engine.viewport.scale, translation = canvas.engine.viewport.translation
+        let workingRect = canvas.engine.viewport.workingRect
+        let firstID = w.markers[0].id
+        let point = canvas.engine.viewport.screenPoint(x: w.markers[0].x, y: w.markers[0].y)
+        canvas.engine.begin(point, radius: 22)
+        canvas.engine.drag(CGPoint(x: point.x + 28, y: point.y), threshold: 8)
+        w.setDotVisibility(.hidden)
+        w.setDotVisibility(.full)
+        canvas.engine.end(CGPoint(x: point.x + 28, y: point.y), radius: 22)
+        XCTAssertEqual(w.document, before, "A pending drag cannot survive a complete visibility cycle")
+        w.setDotVisibility(.hidden)
+        try await eventually { canvas.accessibilityCustomActions?.isEmpty == true }
+        w.tap(.zero, hit: nil); w.tap(.zero, hit: w.markers[1].id)
+        w.move(firstID, to: .zero); w.remove(); w.undo(); w.redo(); w.deselect()
+        w.changeMode(.count); w.renumber(.nearestNeighbor)
+        XCTAssertEqual(w.selectedID, firstID)
+        XCTAssertEqual(w.mode, .edit)
+        XCTAssertEqual(w.document, before)
+        XCTAssertEqual(w.snapshot?.revision, revision)
+        XCTAssertFalse(w.canRenumber)
+        XCTAssertEqual(canvas.engine.viewport.scale, scale)
+        XCTAssertEqual(canvas.engine.viewport.workingRect, workingRect)
+        XCTAssertEqual(canvas.engine.viewport.translation, translation)
+        w.setDotVisibility(.faded)
+        try await eventually { canvas.accessibilityCustomActions?.isEmpty == false }
         for style in MarkerAppearance.Style.allCases {
             for color in MarkerAppearance.Color.allCases {
                 w.setMarkerStyle(style); w.setMarkerColor(color)
@@ -90,7 +114,7 @@ import DotCounterCore
         w.undo(); XCTAssertEqual(w.document, before)
         w.setMarkerStyle(.plainDots); w.setMarkerColor(.yellow); await w.flush()
         let restored = Workspace(qaDirectory: root.appendingPathComponent("recovery"), defaults: defaults)
-        await restored.startup(); XCTAssertEqual(restored.appearance, w.appearance); XCTAssertEqual(restored.document, before)
+        await restored.startup(); XCTAssertEqual(restored.dotVisibility, .full); XCTAssertEqual(restored.appearance, w.appearance); XCTAssertEqual(restored.document, before)
         let publicJSON = try before.encoded(), saved = try Data(contentsOf: root.appendingPathComponent("recovery/current.json"))
         XCTAssertFalse(String(decoding: publicJSON, as: UTF8.self).contains("appearance"))
         XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("appearance"))
@@ -105,6 +129,7 @@ import DotCounterCore
         w.setMarkerStyle(.plainDots); w.setMarkerColor(.yellow)
         w.tap(CGPoint(x: 0.2, y: 0.2), hit: nil)
         w.setConnectionsVisible(true); await w.flush()
+        w.setDotVisibility(.hidden)
         w.showExport(); let capture = try XCTUnwrap(w.exportCapture)
         w.showExport(tab: 1); XCTAssertEqual(w.exportCapture?.id, capture.id)
         var held: CheckedContinuation<Void, Never>?, reached = false
@@ -143,6 +168,47 @@ import DotCounterCore
         w.qaSuspend = nil; await w.flush()
     }
 
+    func testDirectJSONRendersOnlyOnFirstAnnotatedVisit() async throws {
+        let w = try await workspace()
+        w.tap(CGPoint(x: 0.3, y: 0.5), hit: nil)
+        w.showExport(tab: 1)
+        let capture = try XCTUnwrap(w.exportCapture)
+        let output = ExportSaveState()
+        var renders = 0
+        w.qaSuspend = { point in if point == "pngRender" { renders += 1 } }
+        let (window, controller) = try host(ExportView(workspace: w, capture: capture, output: output))
+        defer { window.isHidden = true }
+        func picker(_ view: UIView) -> UISegmentedControl? {
+            if let control = view as? UISegmentedControl { return control }
+            return view.subviews.compactMap { picker($0) }.first
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let control = try XCTUnwrap(picker(controller.view))
+        XCTAssertEqual(control.selectedSegmentIndex, 1)
+        XCTAssertEqual(renders, 0)
+        XCTAssertNil(output.owner)
+        self.capture(window, "Editable count and original metadata")
+        func choose(_ index: Int) {
+            control.selectedSegmentIndex = index
+            control.sendActions(for: .valueChanged)
+        }
+        choose(0)
+        try await eventually { renders > 0 }
+        choose(1)
+        try await Task.sleep(for: .milliseconds(150))
+        choose(0)
+        try await eventually {
+            guard let owner = output.owner else { return false }
+            return (try? FileManager.default.contentsOfDirectory(atPath: owner.url.path).filter { $0.hasSuffix(".png") }.count) == 1
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        self.capture(window, "Annotated image after Editable Count")
+        XCTAssertEqual(renders, 1)
+        XCTAssertNil(output.error)
+        w.qaSuspend = nil
+        await w.flush()
+    }
+
     func testNativeSettingsWorkspaceAndLargeTextEvidence() async throws {
         let w = try await workspace()
         if let photo = Bundle.main.url(forResource: "QA-flock", withExtension: "jpg") { await w.preparePhoto(photo) }
@@ -150,6 +216,16 @@ import DotCounterCore
         w.tap(.zero, hit: nil); w.tap(CGPoint(x: 1, y: 1), hit: nil)
         w.selectedID = w.markers[17].id
         let (window, _) = try host(WorkspaceView(workspace: w)); defer { window.isHidden = true }
+        try await Task.sleep(for: .milliseconds(300))
+        capture(window, "Count mode")
+        w.changeMode(.edit)
+        try await Task.sleep(for: .milliseconds(300))
+        capture(window, "Edit mode")
+        w.setDotVisibility(.hidden)
+        try await Task.sleep(for: .milliseconds(300))
+        capture(window, "Edit mode disabled while hidden")
+        w.setDotVisibility(.full)
+        w.changeMode(.count)
         for style in MarkerAppearance.Style.allCases {
             w.setMarkerStyle(style); w.setMarkerColor(style == .plainDots ? .coral : .legacy)
             try await Task.sleep(for: .milliseconds(180))

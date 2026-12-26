@@ -25,10 +25,15 @@ import UIKit
                 .onAppear { appDelegate.workspace = workspace }
                 .onChange(of:scenePhase){_,phase in if phase == .background{workspace.invalidateRenumber()}}
         }.defaultSize(width: 1120, height: 800)
-            .commands { CommandGroup(replacing: .newItem) {
-                Button("Open Photo…") { workspace.openPhotoFiles() }.keyboardShortcut("o").disabled(!workspace.canOpen)
-                Button("Reopen Count…") { workspace.openCountFile() }.keyboardShortcut("o", modifiers: [.command, .shift]).disabled(!workspace.canOpen)
-            } }
+            .commands {
+                CommandGroup(replacing: .newItem) {
+                    Button("Open Photo…") { workspace.openPhotoFiles() }.keyboardShortcut("o").disabled(!workspace.canOpen)
+                    Button("Reopen Count…") { workspace.openCountFile() }.keyboardShortcut("o", modifiers: [.command, .shift]).disabled(!workspace.canOpen)
+                }
+                CommandGroup(after: .toolbar) {
+                    DotOpacityMenu(workspace: workspace)
+                }
+            }
         #else
         WindowGroup { WorkspaceView(workspace: workspace) }
             .onChange(of: scenePhase) { _, phase in

@@ -147,17 +147,21 @@ import DotCounterCore
         let restored = Workspace(qaDirectory: directory, defaults: defaults)
         await restored.startup()
         XCTAssertEqual(restored.document, before); XCTAssertTrue(restored.connections.isVisible)
+        restored.setDotVisibility(.hidden)
         await restored.prepareJSON(json); await restored.useCurrentPhoto()
         if restored.showReplacement { await restored.replace() }
         XCTAssertEqual(restored.document, before); XCTAssertTrue(restored.connections.isVisible)
+        XCTAssertEqual(restored.dotVisibility, .full)
+        restored.setDotVisibility(.faded)
         restored.requestClear(); await restored.confirmClear(try XCTUnwrap(restored.clearTarget))
+        XCTAssertEqual(restored.dotVisibility, .full)
         XCTAssertNil(restored.document); XCTAssertTrue(restored.connections.isVisible)
         let reopened = Workspace(qaDirectory: directory, defaults: defaults); await reopened.startup()
         XCTAssertNil(reopened.document); XCTAssertTrue(reopened.connections.isVisible)
     }
 
     func testObsoleteSuccessAndFailureCannotPublishAcrossInvalidationOrigins() async throws {
-        let boundaries = ["cancel", "edit", "undo", "redo", "legacyNoOp", "picker", "failedPhoto", "failedJSON",
+        let boundaries = ["hide", "cancel", "edit", "undo", "redo", "legacyNoOp", "picker", "failedPhoto", "failedJSON",
                           "replacementCanceled", "clearCanceled", "clearFailed", "baseline", "export", "lifecycle"]
         for boundary in boundaries { for failure in [false, true] {
             let w = try await workspace(failingClear: boundary == "clearFailed")
@@ -167,6 +171,7 @@ import DotCounterCore
             let task = try await held(w, gate)
             let original = w.document
             switch boundary {
+            case "hide": w.setDotVisibility(.hidden); w.setDotVisibility(.faded)
             case "cancel": w.cancelRenumber()
             case "edit": w.move(w.markers[0].id, to: CGPoint(x: 0.17, y: 0.69))
             case "undo": w.undo()

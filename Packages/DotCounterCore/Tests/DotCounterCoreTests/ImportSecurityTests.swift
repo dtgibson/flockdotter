@@ -48,6 +48,7 @@ final class ImportSecurityTests: XCTestCase, @unchecked Sendable {
         let source = root.appendingPathComponent("provider.jpg"), destination = root.appendingPathComponent("private.blob")
         try sparse(source, bytes: 257 * 1024 * 1024)
         XCTAssertThrowsError(try ImageService.copyAndHash(from: source, to: destination))
+        XCTAssertThrowsError(try ImageService.hashFile(source))
         XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
         XCTAssertEqual(try source.resourceValues(forKeys: [.fileSizeKey]).fileSize, 257 * 1024 * 1024)
         let exact = Data((0..<255).map(UInt8.init))

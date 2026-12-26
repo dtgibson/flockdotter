@@ -6,6 +6,25 @@ import os
 
 @MainActor @Observable final class Workspace {
     enum Mode: String, CaseIterable { case count = "Count", edit = "Edit" }
+    enum DotVisibility: String, CaseIterable {
+        case full = "Full", faded = "Faded", hidden = "Hidden"
+        var guidance: String {
+            switch self {
+            case .full: "Try Faded to see the bird beneath each dot."
+            case .faded: "Dots are at 40% opacity."
+            case .hidden: "Choose Full or Faded in the Dot Opacity menu to resume marking."
+            }
+        }
+        var opacity: CGFloat {
+            switch self {
+            case .full: 1
+            case .faded: 0.4
+            case .hidden: 0
+            }
+        }
+    }
+    private(set) var dotVisibility = DotVisibility.full
+    private(set) var visibilityGeneration: UInt64 = 0
     struct Request: Equatable { let epoch: UUID; let id = UUID() }
     struct ClearTarget {
         let workspace: UUID; let source: UUID; let revision: UInt64; let epoch: UUID
@@ -33,6 +52,8 @@ import os
     var error: String?
     var recoveryMessage = ""
     var recoveryStale = false
+    // Only the candidate's transient owner may remove generated input.
+    // Releasing this reference must never delete a caller's path by name.
     var pending: (ImageCandidate, CountDocument)?
     var showReplacement = false
     var pairing: CountDocument?
@@ -115,7 +136,10 @@ import os
     var document: CountDocument? { candidate.map { CountDocument(image: $0.identity, markers: markers) } }
     var dirty: Bool { guard let document, let snapshot else { return false }; return document.contentDigest != snapshot.baselineDigest }
     var total: Int { markers.count }
-    var selectedLabel: Int? { markers.firstIndex(where: { $0.id == selectedID }).map { $0 + 1 } }
+    var selectedLabel: Int? {
+        guard let selectedID else { return nil }
+        return markers.firstIndex(where: { $0.id == selectedID }).map { $0 + 1 }
+    }
     var stem: String { ((candidate?.identity.originalFilename ?? "Photo") as NSString).deletingPathExtension }
 
     var canClear: Bool { candidate != nil && snapshot != nil && !clearing && !committing }
@@ -144,6 +168,17 @@ import os
         exportTab = tab; exportShown = true
     }
     func retireExport() { exportCapture = nil }
+    var canEditCount: Bool {
+        candidate != nil && dotVisibility != .hidden && !busy && !clearing && !committing && !exportShown
+    }
+
+    func setDotVisibility(_ value: DotVisibility) {
+        guard value != dotVisibility, value == .full || total > 0 else { return }
+        if value == .hidden { invalidateRenumber() }
+        dotVisibility = value
+        visibilityGeneration &+= 1
+    }
+
     func setConnectionsVisible(_ visible: Bool) {
         guard visible != connections.isVisible else { return }
         connections = ConnectionPresentation(isVisible: visible)
@@ -194,6 +229,7 @@ import os
                 case .durableEmpty(let warning):
                     candidate = nil; self.snapshot = nil; detailRequested = nil
                     history = MarkerHistory(markers: []); selectedID = nil; mode = .count
+                    setDotVisibility(.full)
                     zoomCommand = 0; fitCommand += 1
                     recoveryStale = false; recoveryMessage = "No photo open"
                     clearCleanupWarning = warning
@@ -251,7 +287,7 @@ import os
         }
         #endif
     }
-    func cancelOpening() { guard !committing, !clearing else { return }; operation = UUID(); busy = false; if let pending { Self.discardCandidate(pending.0) }; pending = nil }
+    func cancelOpening() { guard !committing, !clearing else { return }; operation = UUID(); busy = false; pending = nil }
     // Native picker completions share this admission/publication path with controlled transfers.
     func receivePhotoTransfer(_ request: Request, isCurrent: () -> Bool,
                               load: () async throws -> PickedPhoto?) async {
@@ -301,14 +337,13 @@ import os
         do {
             let image = try await ImageService.prepare(url: url, filename: filename)
             #if DEBUG
-            do { try await qaBoundary("photoPrepareCompletion") }
-            catch { Self.discardCandidate(image); throw error }
+            try await qaBoundary("photoPrepareCompletion")
             #endif
-            guard operation == token, isLive(epoch) else { Self.discardCandidate(image); return }
+            guard operation == token, isLive(epoch) else { return }
             busy = false
             if let pairing {
                 guard pairing.image.matches(image.identity) else {
-                    Self.discardCandidate(image); error = "This isn’t the original photo. The selected file has changed. Choose the unchanged original or a copy saved by DotCounter. Your current count is unchanged."; showPairing = true; return
+                    error = "This isn’t the original photo. The selected file has changed. Choose the unchanged original or a copy saved by DotCounter. Your current count is unchanged."; showPairing = true; return
                 }
                 await offer(image, document: pairing, epoch: epoch)
             } else { await offer(image, document: CountDocument(image: image.identity, markers: []), epoch: epoch) }
@@ -344,11 +379,11 @@ import os
         await offer(candidate, document: pairing, epoch: epoch)
     }
     private func offer(_ image: ImageCandidate, document: CountDocument, epoch: UUID) async {
-        guard isLive(epoch), !committing else { Self.discardCandidate(image); return }
-        if let pending { Self.discardCandidate(pending.0) }; pending = (image, document); showPairing = false
+        guard isLive(epoch), !committing else { return }
+        pending = (image, document); showPairing = false
         if dirty { showReplacement = true } else { await replace(requestEpoch: epoch) }
     }
-    func cancelReplacement() { if let pending { Self.discardCandidate(pending.0) }; pending = nil; showReplacement = false; pairing = nil }
+    func cancelReplacement() { pending = nil; showReplacement = false; pairing = nil }
     func replace(requestEpoch: UUID? = nil) async {
         let epoch = requestEpoch ?? lifecycleEpoch, nextEpoch = UUID()
         guard isLive(epoch), !committing, let (image, doc) = pending else { return }
@@ -358,32 +393,35 @@ import os
         do {
             await saveTask?.value
             guard isLive(epoch) else { return }
-            let commit = try await store.replace(candidate: image, document: doc, workspaceID: UUID(), baselineDigest: doc.contentDigest, epoch: epoch, newEpoch: nextEpoch)
+            let digest = await Task.detached(priority: .userInitiated) { doc.contentDigest }.value
+            guard isLive(epoch) else { return }
+            let commit = try await store.replace(candidate: image, document: doc, workspaceID: UUID(), baselineDigest: digest, epoch: epoch, newEpoch: nextEpoch)
             lifecycleEpoch = nextEpoch; detailRequested = nil; clearTarget = nil; clearFailed = false
             exportShown = false; exportCapture = nil
             candidate = ImageCandidate(sourceURL: commit.sourceURL, identity: commit.snapshot.image, preview: image.preview)
             snapshot = commit.snapshot; history = MarkerHistory(markers: doc.markers)
             selectedID = nil; mode = .count; fitCommand += 1
+            setDotVisibility(.full)
             recoveryStale = commit.durabilityWarning != nil
             recoveryMessage = commit.durabilityWarning ?? "Current count saved on this device"
-            Self.discardCandidate(image); pending = nil; pairing = nil
+            pending = nil; pairing = nil
             #if DEBUG
             NativeQARecorder.shared.committedLocalOpen(revision: commit.snapshot.revision, total: total)
             #endif
         } catch { self.error = "Couldn’t replace this count. Your current count is unchanged. \(error.localizedDescription)" }
         busy = false; committing = false
     }
-    func deselect() { guard !clearing else { return }; selectedID = nil }
-    func changeMode(_ value: Mode) { guard !clearing, !busy, !exportShown else { return }; mode = value }
+    func deselect() { guard canEditCount else { return }; selectedID = nil }
+    func changeMode(_ value: Mode) { guard canEditCount else { return }; mode = value }
     func tap(_ point: CGPoint, hit: UUID?) {
-        guard !busy, !clearing, !exportShown else { return }
+        guard canEditCount else { return }
         if let hit { selectedID = hit } else if mode == .count { guard markers.count < ResourceLimits.maxMarkers else { error = "This count has reached the 100,000-marker limit. Export it before starting another count."; return }; edit { $0.add(x: point.x, y: point.y) }; selectedID = nil } else { selectedID = nil }
     }
-    func move(_ id: UUID, to point: CGPoint) { guard !busy, !clearing, !exportShown else { return }; edit { $0.move(id: id, x: point.x, y: point.y) } }
-    func remove() { guard mode == .edit, let selectedID, !busy, !clearing else { return }; edit { $0.delete(id: selectedID) }; self.selectedID = nil }
-    func undo() { edit { $0.undo() }; sanitizeSelection() }
-    func redo() { edit { $0.redo() }; sanitizeSelection() }
-    var canRenumber: Bool { candidate != nil && snapshot != nil && total >= 2 && !busy && !clearing && !committing && !exportShown }
+    func move(_ id: UUID, to point: CGPoint) { edit { $0.move(id: id, x: point.x, y: point.y) } }
+    func remove() { guard canEditCount, mode == .edit, let selectedID else { return }; edit { $0.delete(id: selectedID) }; self.selectedID = nil }
+    func undo() { guard canEditCount else { return }; edit { $0.undo() }; sanitizeSelection() }
+    func redo() { guard canEditCount else { return }; edit { $0.redo() }; sanitizeSelection() }
+    var canRenumber: Bool { canEditCount && snapshot != nil && total >= 2 }
     func renumber(_ order: RenumberOrder) {
         guard canRenumber else { return }
         if order == .nearestNeighbor { nearestNeighbor() }
@@ -406,7 +444,7 @@ import os
         let request = NearestRequest(epoch: lifecycleEpoch, snapshot: snapshot, history: history)
         renumberEligible = request.id; renumberPending = true; renumberNewest = request
         renumberTimer = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, let self, self.renumberEligible == request.id else { return }
             self.renumberProgress = true
         }
@@ -474,7 +512,7 @@ import os
     #endif
     private func sanitizeSelection() { if !markers.contains(where: { $0.id == selectedID }) { selectedID = nil } }
     private func edit(_ action: (inout MarkerHistory) -> Bool) {
-        guard candidate != nil, !busy, !clearing, !exportShown else { return }
+        guard canEditCount else { return }
         invalidateRenumber()
         guard (snapshot?.revision ?? 0) < UInt64.max else { error = "This count has reached its edit limit. Export JSON and reopen it."; return }
         let state = signposter.beginInterval("Committed edit")
@@ -484,6 +522,7 @@ import os
         didCommitEdit()
     }
     private func didCommitEdit() {
+        if total == 0 { setDotVisibility(.full) }
         #if DEBUG
         if let snapshot { NativeQARecorder.shared.committed(revision: snapshot.revision, total: total) }
         #endif
@@ -545,12 +584,6 @@ import os
     func flush() async {
         if clearing { await clearTask?.value; return }
         scheduleSave(); await saveTask?.value
-    }
-    private nonisolated static func discardCandidate(_ image: ImageCandidate) {
-        let url = image.sourceURL
-        guard url.deletingLastPathComponent().lastPathComponent == "DotCounter-Candidates",
-              url.pathExtension == "blob", UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil else { return }
-        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: url) }
     }
     func recordJSONExport(_ digest: String, workspace: UUID, requestEpoch: UUID? = nil) {
         guard isLive(requestEpoch ?? lifecycleEpoch), let snapshot, snapshot.workspaceID == workspace, snapshot.revision < UInt64.max else { return }
